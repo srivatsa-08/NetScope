@@ -1,0 +1,71 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+
+    <parent>
+        <groupId>com.netscope</groupId>
+        <artifactId>netscope-parent</artifactId>
+        <version>1.0.0-SNAPSHOT</version>
+    </parent>
+
+    <artifactId>netscope-app</artifactId>
+    <name>NetScope Application</name>
+    <description>Application entry point, service wiring, and temporary mock implementations.</description>
+
+    <dependencies>
+        <dependency>
+            <groupId>com.netscope</groupId>
+            <artifactId>netscope-api</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>com.netscope</groupId>
+            <artifactId>netscope-ui</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>com.netscope</groupId>
+            <artifactId>netscope-engine</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>com.netscope</groupId>
+            <artifactId>netscope-routing</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>com.netscope</groupId>
+            <artifactId>netscope-storage</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.openjfx</groupId>
+            <artifactId>javafx-base</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.openjfx</groupId>
+            <artifactId>javafx-graphics</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.openjfx</groupId>
+            <artifactId>javafx-controls</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.junit.jupiter</groupId>
+            <artifactId>junit-jupiter</artifactId>
+            <scope>test</scope>
+        </dependency>
+    </dependencies>
+
+    <build>
+        <plugins>
+            <plugin>
+                <groupId>org.openjfx</groupId>
+                <artifactId>javafx-maven-plugin</artifactId>
+                <configuration>
+                    <mainClass>com.netscope.app.Launcher</mainClass>
+                    <options>
+                        <option>--enable-native-access=javafx.graphics</option>
+                    </options>
+                </configuration>
+            </plugin>
+        </plugins>
+    </build>
+</project>
