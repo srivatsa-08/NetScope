@@ -1,5 +1,6 @@
 package com.netscope.app;
 
+import com.netscope.api.sample.SampleTopologies;
 import com.netscope.api.service.AnalyticsService;
 import com.netscope.api.service.NetworkService;
 import com.netscope.api.service.RoutingService;
@@ -12,7 +13,14 @@ import com.netscope.app.mock.MockRoutingService;
 import com.netscope.app.mock.MockSimulationService;
 import com.netscope.app.mock.MockStorageService;
 import com.netscope.app.mock.MockTopologyTemplateService;
+import com.netscope.engine.EngineNetworkService;
+import com.netscope.engine.EngineSimulationService;
+import com.netscope.routing.NetScopeAnalyticsService;
+import com.netscope.routing.NetScopeRoutingService;
+import com.netscope.storage.snapshot.FileStorageService;
+import com.netscope.storage.template.DefaultTopologyTemplateService;
 
+import java.nio.file.Path;
 import java.util.Objects;
 
 /**
@@ -46,6 +54,31 @@ public final class ServiceRegistry implements AutoCloseable {
         this.templateService = Objects.requireNonNull(templateService);
     }
 
+    /**
+     * Wires all six production service implementations from {@code netscope-engine},
+     * {@code netscope-routing}, and {@code netscope-storage}.
+     */
+    public static ServiceRegistry createProduction() {
+        return createProduction(FileStorageService.defaultStorageDirectory());
+    }
+
+    /**
+     * Wires all six production service implementations using a specific storage directory.
+     */
+    public static ServiceRegistry createProduction(Path storageDirectory) {
+        NetworkService network = new EngineNetworkService(SampleTopologies.officeNetwork());
+        RoutingService routing = new NetScopeRoutingService();
+        SimulationService simulation = new EngineSimulationService(network, routing);
+        AnalyticsService analytics = new NetScopeAnalyticsService();
+        StorageService storage = new FileStorageService(storageDirectory);
+        TopologyTemplateService templates = new DefaultTopologyTemplateService();
+
+        return new ServiceRegistry(network, routing, simulation, analytics, storage, templates);
+    }
+
+    /**
+     * Temporary/isolated mock service wiring kept strictly for isolated testing.
+     */
     public static ServiceRegistry createWithMocks() {
         // Swap MockNetworkService with netscope-engine implementation when ready:
         NetworkService network = new MockNetworkService();

@@ -12,12 +12,13 @@ import javafx.stage.Stage;
 public class NetScopeApplication extends Application {
 
     private ServiceRegistry registry;
+    private NetScopeAppShell shell;
 
     @Override
     public void start(Stage primaryStage) {
-        registry = ServiceRegistry.createWithMocks();
+        registry = ServiceRegistry.createProduction();
 
-        NetScopeAppShell shell = new NetScopeAppShell(
+        shell = new NetScopeAppShell(
                 primaryStage,
                 registry.networkService(),
                 registry.routingService(),
@@ -37,6 +38,9 @@ public class NetScopeApplication extends Application {
 
     @Override
     public void stop() {
+        if (shell != null) {
+            shell.dispose();
+        }
         if (registry != null) {
             registry.close();
         }
