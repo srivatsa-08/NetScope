@@ -8,6 +8,7 @@ import com.netscope.api.model.DeviceStatus;
 import com.netscope.api.model.DeviceType;
 import com.netscope.api.model.NetworkTopology;
 import com.netscope.api.sample.SampleTopologies;
+import com.netscope.api.model.UserPreferences;
 import com.netscope.ui.NetScopeContext;
 import com.netscope.ui.components.DeviceIconFactory;
 import com.netscope.ui.components.TopologyCanvasPane;
@@ -25,6 +26,7 @@ import javafx.scene.control.Separator;
 import javafx.scene.control.SplitPane;
 import javafx.scene.control.TextArea;
 import javafx.scene.control.TextField;
+import javafx.scene.control.TextInputControl;
 import javafx.scene.control.ToggleButton;
 import javafx.scene.control.ToggleGroup;
 import javafx.scene.input.ClipboardContent;
@@ -41,6 +43,7 @@ import javafx.scene.text.Font;
 import javafx.scene.text.FontWeight;
 
 import java.util.Optional;
+import java.util.function.Consumer;
 
 /**
  * Interactive topology editor with drag-and-drop palette, connection tool, zoom/pan controls,
@@ -60,10 +63,14 @@ public class NetworkWorkspaceView extends BorderPane {
     private final Label zoomLabel = new Label("100%");
 
     private final VBox inspectorContainer = new VBox(12);
+    private final VBox paletteItemsBox = new VBox(10);
     private String selectedDeviceId;
     private String selectedConnectionId;
     private String lastTopologyId;
     private int quickAddCounter = 0;
+
+    private final Consumer<NetworkTopology> topologyListener;
+    private final Consumer<UserPreferences> prefListener;
 
     public NetworkWorkspaceView(NetScopeContext context) {
         this.context = context;
@@ -79,10 +86,19 @@ public class NetworkWorkspaceView extends BorderPane {
         refreshTopology(context.network().getTopology());
         Platform.runLater(canvas::fitToScreen);
 
-        context.network().addTopologyListener(t -> Platform.runLater(() -> refreshTopology(t)));
-        context.preferences().addListener(p -> Platform.runLater(() -> refreshInspector()));
+        this.topologyListener = t -> Platform.runLater(() -> refreshTopology(t));
+        this.prefListener = p -> Platform.runLater(() -> {
+            refreshToolbarStyles();
+            rebuildPaletteItems();
+            refreshInspector();
+        });
+        context.network().addTopologyListener(topologyListener);
+        context.preferences().addListener(prefListener);
 
         setOnKeyPressed(e -> {
+            if (getScene() != null && getScene().getFocusOwner() instanceof TextInputControl) {
+                return;
+            }
             if (e.getCode() == KeyCode.DELETE) {
                 deleteSelected();
             } else if (e.isControlDown() && e.getCode() == KeyCode.Z) {
@@ -94,6 +110,12 @@ public class NetworkWorkspaceView extends BorderPane {
                 canvas.setMode(TopologyCanvasPane.InteractionMode.SELECT);
             }
         });
+    }
+
+    public void dispose() {
+        context.network().removeTopologyListener(topologyListener);
+        context.preferences().removeListener(prefListener);
+        canvas.dispose();
     }
 
     public TopologyCanvasPane getCanvas() {
@@ -118,9 +140,9 @@ public class NetworkWorkspaceView extends BorderPane {
         styleToolToggle(connectToolBtn, accent);
         styleToolToggle(panToolBtn, accent);
 
-        selectToolBtn.selectedProperty().addListener((o, oldV, newV) -> styleToolToggle(selectToolBtn, accent));
-        connectToolBtn.selectedProperty().addListener((o, oldV, newV) -> styleToolToggle(connectToolBtn, accent));
-        panToolBtn.selectedProperty().addListener((o, oldV, newV) -> styleToolToggle(panToolBtn, accent));
+        selectToolBtn.selectedProperty().addListener((o, oldV, newV) -> refreshToolbarStyles());
+        connectToolBtn.selectedProperty().addListener((o, oldV, newV) -> refreshToolbarStyles());
+        panToolBtn.selectedProperty().addListener((o, oldV, newV) -> refreshToolbarStyles());
 
         selectToolBtn.setOnAction(e -> canvas.setMode(TopologyCanvasPane.InteractionMode.SELECT));
         connectToolBtn.setOnAction(e -> canvas.setMode(TopologyCanvasPane.InteractionMode.CONNECT));
@@ -149,6 +171,7 @@ public class NetworkWorkspaceView extends BorderPane {
         fitBtn.setOnAction(e -> canvas.fitToScreen());
         resetViewBtn.setOnAction(e -> canvas.resetView());
         clearBtn.setOnAction(e -> {
+            context.simulation().reset();
             context.network().clearTopology();
             selectedDeviceId = null;
             selectedConnectionId = null;
@@ -194,12 +217,10 @@ public class NetworkWorkspaceView extends BorderPane {
 
         pane.getChildren().addAll(
                 NetScopeTheme.cardTitle("Device Palette"),
-                NetScopeTheme.sectionSubtitle("Drag onto canvas or click + Add.")
+                NetScopeTheme.sectionSubtitle("Drag onto canvas or click + Add."),
+                paletteItemsBox
         );
-
-        for (DeviceType type : DeviceType.values()) {
-            pane.getChildren().add(createPaletteItem(type));
-        }
+        rebuildPaletteItems();
 
         Region spacer = new Region();
         VBox.setVgrow(spacer, Priority.ALWAYS);
@@ -245,9 +266,10 @@ public class NetworkWorkspaceView extends BorderPane {
         quickAdd.setPadding(new Insets(3, 8, 3, 8));
         quickAdd.setOnAction(e -> {
             quickAddCounter++;
-            double x = 220 + (quickAddCounter % 5) * 95;
-            double y = 150 + ((quickAddCounter / 5) % 4) * 95;
-            addDeviceSafe(type, x, y);
+            double[] center = canvas.viewportCenterWorld();
+            double offsetX = ((quickAddCounter % 5) - 2) * 32.0;
+            double offsetY = (((quickAddCounter / 5) % 3) - 1) * 32.0;
+            addDeviceSafe(type, center[0] + offsetX, center[1] + offsetY);
         });
 
         item.setOnDragDetected(e -> {
@@ -338,12 +360,32 @@ public class NetworkWorkspaceView extends BorderPane {
     private void refreshTopology(NetworkTopology topology) {
         boolean topologyChanged = lastTopologyId != null && !lastTopologyId.equals(topology.id());
         lastTopologyId = topology.id();
+        if (selectedDeviceId != null && topology.devices().stream().noneMatch(d -> d.id().equals(selectedDeviceId))) {
+            selectedDeviceId = null;
+        }
+        if (selectedConnectionId != null && topology.connections().stream().noneMatch(c -> c.id().equals(selectedConnectionId))) {
+            selectedConnectionId = null;
+        }
         canvas.setTopology(topology);
         if (topologyChanged && context.preferences().get().autoFitOnTemplateLoad()) {
             Platform.runLater(canvas::fitToScreen);
         }
         updateActionButtons();
         refreshInspector();
+    }
+
+    private void rebuildPaletteItems() {
+        paletteItemsBox.getChildren().clear();
+        for (DeviceType type : DeviceType.values()) {
+            paletteItemsBox.getChildren().add(createPaletteItem(type));
+        }
+    }
+
+    private void refreshToolbarStyles() {
+        String accent = NetScopeTheme.accentHex(context.preferences().get().accentTheme());
+        styleToolToggle(selectToolBtn, accent);
+        styleToolToggle(connectToolBtn, accent);
+        styleToolToggle(panToolBtn, accent);
     }
 
     private void updateActionButtons() {
@@ -490,7 +532,10 @@ public class NetworkWorkspaceView extends BorderPane {
 
     private void buildConnectionInspector(Connection conn, String accent) {
         Label title = NetScopeTheme.badge("Connection: " + conn.id(), NetScopeTheme.INFO);
+        String srcName = context.network().findDevice(conn.sourceDeviceId()).map(Device::name).orElse(conn.sourceDeviceId());
+        String dstName = context.network().findDevice(conn.targetDeviceId()).map(Device::name).orElse(conn.targetDeviceId());
 
+        TextField labelField = new TextField(conn.label());
         TextField bwField = new TextField(String.valueOf(conn.bandwidthMbps()));
         TextField latField = new TextField(String.valueOf(conn.latencyMs()));
         TextField costField = new TextField(String.valueOf(conn.cost()));
@@ -501,7 +546,7 @@ public class NetworkWorkspaceView extends BorderPane {
         statusCombo.setValue(conn.status());
         statusCombo.setMaxWidth(Double.MAX_VALUE);
 
-        for (TextField f : new TextField[]{bwField, latField, costField, lossField}) {
+        for (TextField f : new TextField[]{labelField, bwField, latField, costField, lossField}) {
             NetScopeTheme.styleTextInput(f);
         }
         NetScopeTheme.styleComboBox(statusCombo);
@@ -515,7 +560,17 @@ public class NetworkWorkspaceView extends BorderPane {
                 double lat = Double.parseDouble(latField.getText().trim());
                 double cost = Double.parseDouble(costField.getText().trim());
                 double loss = Double.parseDouble(lossField.getText().trim());
-                Connection updated = conn.withMetrics(bw, lat, loss, cost).withStatus(statusCombo.getValue());
+                Connection updated = new Connection(
+                        conn.id(),
+                        conn.sourceDeviceId(),
+                        conn.targetDeviceId(),
+                        labelField.getText().trim(),
+                        bw,
+                        lat,
+                        loss,
+                        cost,
+                        statusCombo.getValue()
+                );
                 context.network().updateConnection(updated);
                 context.showToast("Updated link " + conn.id(), NetScopeContext.ToastType.SUCCESS);
             } catch (Exception ex) {
@@ -530,7 +585,8 @@ public class NetworkWorkspaceView extends BorderPane {
 
         inspectorContainer.getChildren().addAll(
                 title,
-                NetScopeTheme.fieldLabel("Endpoints: " + conn.sourceDeviceId() + " ↔ " + conn.targetDeviceId()),
+                NetScopeTheme.fieldLabel(srcName + " ↔ " + dstName),
+                NetScopeTheme.fieldLabel("Link Label"), labelField,
                 NetScopeTheme.fieldLabel("Link Status"), statusCombo,
                 NetScopeTheme.fieldLabel("Bandwidth (Mbps)"), bwField,
                 NetScopeTheme.fieldLabel("Latency (ms)"), latField,

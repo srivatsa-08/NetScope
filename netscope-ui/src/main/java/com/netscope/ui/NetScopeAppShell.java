@@ -2,6 +2,7 @@ package com.netscope.ui;
 
 import com.netscope.api.model.NetworkTopology;
 import com.netscope.api.model.SimulationSnapshot;
+import com.netscope.api.model.UserPreferences;
 import com.netscope.api.sample.SampleTopologies;
 import com.netscope.api.service.AnalyticsService;
 import com.netscope.api.service.NetworkService;
@@ -49,10 +50,13 @@ import javafx.scene.text.FontWeight;
 import javafx.stage.Stage;
 import javafx.util.Duration;
 
+import java.util.ArrayList;
 import java.util.EnumMap;
 import java.util.EnumSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Consumer;
 
 /**
  * Main application shell for NetScope — Interactive Network Simulation Studio.
@@ -65,7 +69,7 @@ public class NetScopeAppShell extends BorderPane {
 
     private final Stage stage;
     private final NetScopeContext context;
-    private final PreferencesStore preferencesStore = new PreferencesStore();
+    private final PreferencesStore preferencesStore = PreferencesStore.createPersistent();
 
     private final Map<NavigationSection, Node> sectionViews = new EnumMap<>(NavigationSection.class);
     private final Map<NavigationSection, Button> navButtons = new EnumMap<>(NavigationSection.class);
@@ -91,7 +95,15 @@ public class NetScopeAppShell extends BorderPane {
     private PacketSimulationView simulationView;
     private RoutingAnalysisView routingView;
     private AnalyticsDashboardView analyticsView;
+    private TopologyLibraryView libraryView;
+    private SettingsView settingsView;
     private OverviewView overviewView;
+
+    private Timeline sidebarTimeline;
+    private final List<PauseTransition> activeToastTimers = new ArrayList<>();
+    private final Consumer<NetworkTopology> shellTopologyListener;
+    private final SimulationService.SimulationListener shellSimulationListener;
+    private final Consumer<UserPreferences> shellPrefListener;
 
     public NetScopeAppShell(
             Stage stage,
@@ -127,14 +139,42 @@ public class NetScopeAppShell extends BorderPane {
         navigateTo(NavigationSection.OVERVIEW);
         updateStatusTelemetry(networkService.getTopology(), simulationService.getSnapshot());
 
-        networkService.addTopologyListener(t -> Platform.runLater(() ->
-                updateStatusTelemetry(t, simulationService.getSnapshot())));
-        simulationService.addListener(s -> Platform.runLater(() ->
-                updateStatusTelemetry(networkService.getTopology(), s)));
-        preferencesStore.addListener(p -> Platform.runLater(() -> {
+        this.shellTopologyListener = t -> Platform.runLater(() ->
+                updateStatusTelemetry(t, simulationService.getSnapshot()));
+        this.shellSimulationListener = s -> Platform.runLater(() ->
+                updateStatusTelemetry(networkService.getTopology(), s));
+        this.shellPrefListener = p -> Platform.runLater(() -> {
             refreshNavStyles();
             refreshHeaderAccent();
-        }));
+        });
+
+        networkService.addTopologyListener(shellTopologyListener);
+        simulationService.addListener(shellSimulationListener);
+        preferencesStore.addListener(shellPrefListener);
+        if (stage != null) {
+            stage.setOnHidden(e -> dispose());
+        }
+    }
+
+    public void dispose() {
+        context.network().removeTopologyListener(shellTopologyListener);
+        context.simulation().removeListener(shellSimulationListener);
+        preferencesStore.removeListener(shellPrefListener);
+        if (sidebarTimeline != null) {
+            sidebarTimeline.stop();
+            sidebarTimeline = null;
+        }
+        for (PauseTransition pt : activeToastTimers) {
+            pt.stop();
+        }
+        activeToastTimers.clear();
+        overviewView.dispose();
+        workspaceView.dispose();
+        simulationView.dispose();
+        routingView.dispose();
+        analyticsView.dispose();
+        libraryView.dispose();
+        settingsView.dispose();
     }
 
     private void initViews() {
@@ -143,14 +183,16 @@ public class NetScopeAppShell extends BorderPane {
         simulationView = new PacketSimulationView(context);
         routingView = new RoutingAnalysisView(context);
         analyticsView = new AnalyticsDashboardView(context);
+        libraryView = new TopologyLibraryView(context);
+        settingsView = new SettingsView(context);
 
         sectionViews.put(NavigationSection.OVERVIEW, overviewView);
         sectionViews.put(NavigationSection.WORKSPACE, workspaceView);
         sectionViews.put(NavigationSection.SIMULATION, simulationView);
         sectionViews.put(NavigationSection.ROUTING, routingView);
         sectionViews.put(NavigationSection.ANALYTICS, analyticsView);
-        sectionViews.put(NavigationSection.LIBRARY, new TopologyLibraryView(context));
-        sectionViews.put(NavigationSection.SETTINGS, new SettingsView(context));
+        sectionViews.put(NavigationSection.LIBRARY, libraryView);
+        sectionViews.put(NavigationSection.SETTINGS, settingsView);
     }
 
     private VBox buildTopChrome() {
@@ -178,9 +220,14 @@ public class NetScopeAppShell extends BorderPane {
             showToast("Loaded Enterprise Office Network.", NetScopeContext.ToastType.SUCCESS);
         });
         MenuItem saveQuick = styledItem("Quick Save Snapshot", () -> {
-            var slot = context.storage().saveTopology(context.network().getTopology(),
-                    context.network().getTopology().name() + " (Quick)");
-            showToast("Saved snapshot: " + slot.name(), NetScopeContext.ToastType.SUCCESS);
+            try {
+                var slot = context.storage().saveTopology(context.network().getTopology(),
+                        context.network().getTopology().name() + " (Quick)");
+                libraryView.refreshSavedSlots();
+                showToast("Saved snapshot: " + slot.name(), NetScopeContext.ToastType.SUCCESS);
+            } catch (Exception ex) {
+                showToast("Save failed: " + ex.getMessage(), NetScopeContext.ToastType.ERROR);
+            }
         });
         MenuItem openLibrary = styledItem("Open Topology Library & JSON...", () -> navigateTo(NavigationSection.LIBRARY));
         MenuItem exitItem = styledItem("Exit NetScope", () -> Platform.exit());
@@ -411,6 +458,8 @@ public class NetScopeAppShell extends BorderPane {
             analyticsView.refresh();
         } else if (section == NavigationSection.OVERVIEW) {
             overviewView.refresh();
+        } else if (section == NavigationSection.LIBRARY) {
+            libraryView.refreshSavedSlots();
         } else if (section == NavigationSection.WORKSPACE && fittedOnFirstVisit.add(section)) {
             Platform.runLater(() -> workspaceView.getCanvas().fitToScreen());
         } else if (section == NavigationSection.SIMULATION && fittedOnFirstVisit.add(section)) {
@@ -438,12 +487,15 @@ public class NetScopeAppShell extends BorderPane {
             lbl.setManaged(!sidebarCollapsed);
         }
 
-        Timeline anim = new Timeline(new KeyFrame(Duration.millis(190),
+        if (sidebarTimeline != null) {
+            sidebarTimeline.stop();
+        }
+        sidebarTimeline = new Timeline(new KeyFrame(Duration.millis(190),
                 new KeyValue(sidebar.prefWidthProperty(), targetWidth),
                 new KeyValue(sidebar.minWidthProperty(), targetWidth),
                 new KeyValue(sidebar.maxWidthProperty(), targetWidth)
         ));
-        anim.play();
+        sidebarTimeline.play();
     }
 
     private void refreshNavStyles() {
@@ -495,7 +547,9 @@ public class NetScopeAppShell extends BorderPane {
             setStatusMessage(message);
 
             PauseTransition delay = new PauseTransition(Duration.seconds(3.2));
+            activeToastTimers.add(delay);
             delay.setOnFinished(e -> {
+                activeToastTimers.remove(delay);
                 FadeTransition fade = new FadeTransition(Duration.millis(260), toast);
                 fade.setFromValue(1.0);
                 fade.setToValue(0.0);

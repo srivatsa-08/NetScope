@@ -4,6 +4,8 @@ import com.netscope.api.model.ConnectionStatus;
 import com.netscope.api.model.DeviceStatus;
 import com.netscope.api.model.NetworkTopology;
 import com.netscope.api.model.SimulationSnapshot;
+import com.netscope.api.model.UserPreferences;
+import com.netscope.api.service.SimulationService;
 import com.netscope.ui.NavigationSection;
 import com.netscope.ui.NetScopeContext;
 import com.netscope.ui.components.DeviceIconFactory;
@@ -23,6 +25,8 @@ import javafx.scene.paint.Color;
 import javafx.scene.text.Font;
 import javafx.scene.text.FontWeight;
 
+import java.util.function.Consumer;
+
 /**
  * Studio Overview landing screen with live KPIs, quick launch actions, and module readiness status.
  */
@@ -40,6 +44,10 @@ public class OverviewView extends ScrollPane {
     private final Label routingKpiValue = new Label("READY");
     private final Label routingKpiSub = new Label();
 
+    private final Consumer<NetworkTopology> topologyListener;
+    private final SimulationService.SimulationListener simulationListener;
+    private final Consumer<UserPreferences> prefListener;
+
     public OverviewView(NetScopeContext context) {
         this.context = context;
         NetScopeTheme.styleDarkScrollPane(this);
@@ -52,9 +60,18 @@ public class OverviewView extends ScrollPane {
         buildLayout();
         refresh();
 
-        context.network().addTopologyListener(t -> Platform.runLater(this::refresh));
-        context.simulation().addListener(s -> Platform.runLater(this::refresh));
-        context.preferences().addListener(p -> Platform.runLater(this::buildLayoutAndRefresh));
+        this.topologyListener = t -> Platform.runLater(this::refresh);
+        this.simulationListener = s -> Platform.runLater(this::refresh);
+        this.prefListener = p -> Platform.runLater(this::buildLayoutAndRefresh);
+        context.network().addTopologyListener(topologyListener);
+        context.simulation().addListener(simulationListener);
+        context.preferences().addListener(prefListener);
+    }
+
+    public void dispose() {
+        context.network().removeTopologyListener(topologyListener);
+        context.simulation().removeListener(simulationListener);
+        context.preferences().removeListener(prefListener);
     }
 
     private void buildLayoutAndRefresh() {

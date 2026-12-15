@@ -14,6 +14,8 @@ import com.netscope.api.model.SimulationConfig;
 import com.netscope.api.model.SimulationEvent;
 import com.netscope.api.model.SimulationSnapshot;
 import com.netscope.api.model.SimulationState;
+import com.netscope.api.model.UserPreferences;
+import com.netscope.api.service.SimulationService;
 import com.netscope.ui.NetScopeContext;
 import com.netscope.ui.components.TopologyCanvasPane;
 import com.netscope.ui.theme.NetScopeTheme;
@@ -41,6 +43,7 @@ import javafx.scene.text.FontWeight;
 import javafx.util.StringConverter;
 
 import java.util.List;
+import java.util.function.Consumer;
 
 /**
  * Interactive packet simulation studio with animated transit, lifecycle controls,
@@ -73,6 +76,11 @@ public class PacketSimulationView extends BorderPane {
     private final ListView<Packet> packetListView = new ListView<>();
     private final ListView<SimulationEvent> eventLogList = new ListView<>();
 
+    private String lastRenderedEventMarker = "";
+    private final Consumer<NetworkTopology> topologyListener;
+    private final SimulationService.SimulationListener simulationListener;
+    private final Consumer<UserPreferences> prefListener;
+
     public PacketSimulationView(NetScopeContext context) {
         this.context = context;
         this.canvas = new TopologyCanvasPane(context.preferences());
@@ -89,9 +97,9 @@ public class PacketSimulationView extends BorderPane {
         updateSnapshot(context.simulation().getSnapshot());
         Platform.runLater(canvas::fitToScreen);
 
-        context.network().addTopologyListener(t -> Platform.runLater(() -> refreshDevices(t)));
-        context.simulation().addListener(s -> Platform.runLater(() -> updateSnapshot(s)));
-        context.preferences().addListener(prefs -> Platform.runLater(() -> {
+        this.topologyListener = t -> Platform.runLater(() -> refreshDevices(t));
+        this.simulationListener = s -> Platform.runLater(() -> updateSnapshot(s));
+        this.prefListener = prefs -> Platform.runLater(() -> {
             String accent = NetScopeTheme.accentHex(prefs.accentTheme());
             NetScopeTheme.stylePrimaryButton(startBtn, accent);
             speedValueLabel.setTextFill(Color.web(accent));
@@ -100,7 +108,18 @@ public class PacketSimulationView extends BorderPane {
                 packetSizeField.setText(String.valueOf(prefs.defaultPacketSizeBytes()));
                 algorithmCombo.setValue(prefs.defaultAlgorithm());
             }
-        }));
+        });
+
+        context.network().addTopologyListener(topologyListener);
+        context.simulation().addListener(simulationListener);
+        context.preferences().addListener(prefListener);
+    }
+
+    public void dispose() {
+        context.network().removeTopologyListener(topologyListener);
+        context.simulation().removeListener(simulationListener);
+        context.preferences().removeListener(prefListener);
+        canvas.dispose();
     }
 
     public TopologyCanvasPane getCanvas() {
@@ -170,6 +189,10 @@ public class PacketSimulationView extends BorderPane {
         stepBtn.setOnAction(e -> stepSimulation());
         resetBtn.setOnAction(e -> context.simulation().reset());
 
+        Button fitBtn = new Button("Fit View");
+        NetScopeTheme.styleSecondaryButton(fitBtn);
+        fitBtn.setOnAction(e -> canvas.fitToScreen());
+
         controls.getChildren().addAll(
                 labeledField("Source", sourceCombo),
                 labeledField("Destination", destCombo),
@@ -178,7 +201,7 @@ public class PacketSimulationView extends BorderPane {
                 labeledField("Size (B)", packetSizeField),
                 labeledField("Count", packetCountField),
                 labeledField("Speed", new HBox(6, speedSlider, speedValueLabel)),
-                new HBox(8, startBtn, pauseResumeBtn, stepBtn, resetBtn)
+                new HBox(8, startBtn, pauseResumeBtn, stepBtn, resetBtn, fitBtn)
         );
 
         sourceCombo.setOnAction(e -> previewRoute());
@@ -220,6 +243,7 @@ public class PacketSimulationView extends BorderPane {
         head.setAlignment(Pos.CENTER_LEFT);
 
         styleDarkList(linkControlList);
+        linkControlList.setPlaceholder(emptyListPlaceholder("No links in topology"));
         linkControlList.setCellFactory(lv -> new ListCell<>() {
             @Override
             protected void updateItem(Connection item, boolean empty) {
@@ -234,8 +258,10 @@ public class PacketSimulationView extends BorderPane {
                 row.setPadding(new Insets(4, 6, 4, 6));
 
                 boolean isDown = item.status() == ConnectionStatus.DOWN;
-                Label name = new Label(item.sourceDeviceId() + " ↔ " + item.targetDeviceId());
-                name.setFont(Font.font(NetScopeTheme.FONT_MONO, 11));
+                String srcName = resolveDeviceName(item.sourceDeviceId());
+                String dstName = resolveDeviceName(item.targetDeviceId());
+                Label name = new Label(srcName + " ↔ " + dstName);
+                name.setFont(Font.font(NetScopeTheme.FONT_FAMILY, FontWeight.SEMI_BOLD, 11.5));
                 name.setTextFill(Color.web(isDown ? "#FCA5A5" : NetScopeTheme.TEXT_PRIMARY));
 
                 Region sp = new Region();
@@ -249,12 +275,16 @@ public class PacketSimulationView extends BorderPane {
                 }
                 toggleBtn.setPadding(new Insets(3, 8, 3, 8));
                 toggleBtn.setOnAction(e -> {
-                    if (isDown) {
-                        context.simulation().restoreConnection(item.id());
-                        context.showToast("Restored link " + item.id(), NetScopeContext.ToastType.SUCCESS);
-                    } else {
-                        context.simulation().failConnection(item.id());
-                        context.showToast("Injected failure on link " + item.id(), NetScopeContext.ToastType.WARNING);
+                    try {
+                        if (isDown) {
+                            context.simulation().restoreConnection(item.id());
+                            context.showToast("Restored link " + srcName + " ↔ " + dstName, NetScopeContext.ToastType.SUCCESS);
+                        } else {
+                            context.simulation().failConnection(item.id());
+                            context.showToast("Injected failure on " + srcName + " ↔ " + dstName, NetScopeContext.ToastType.WARNING);
+                        }
+                    } catch (NetScopeException ex) {
+                        context.showToast(ex.getMessage(), NetScopeContext.ToastType.ERROR);
                     }
                 });
 
@@ -276,6 +306,7 @@ public class PacketSimulationView extends BorderPane {
 
         card.getChildren().add(NetScopeTheme.cardTitle("Packet States"));
         styleDarkList(packetListView);
+        packetListView.setPlaceholder(emptyListPlaceholder("Start or Step simulation to inspect packets"));
         packetListView.setCellFactory(lv -> new ListCell<>() {
             @Override
             protected void updateItem(Packet p, boolean empty) {
@@ -325,6 +356,7 @@ public class PacketSimulationView extends BorderPane {
 
         card.getChildren().add(NetScopeTheme.cardTitle("Event Timeline & Simulation Logs"));
         styleDarkList(eventLogList);
+        eventLogList.setPlaceholder(emptyListPlaceholder("No simulation events recorded yet"));
         eventLogList.setCellFactory(lv -> new ListCell<>() {
             @Override
             protected void updateItem(SimulationEvent evt, boolean empty) {
@@ -506,11 +538,26 @@ public class PacketSimulationView extends BorderPane {
         }
     }
 
+    private Label emptyListPlaceholder(String text) {
+        Label lbl = new Label(text);
+        lbl.setFont(Font.font(NetScopeTheme.FONT_FAMILY, 11.5));
+        lbl.setTextFill(Color.web(NetScopeTheme.TEXT_MUTED));
+        return lbl;
+    }
+
+    private String resolveDeviceName(String deviceId) {
+        return context.network().findDevice(deviceId).map(Device::name).orElse(deviceId);
+    }
+
     private void updateSnapshot(SimulationSnapshot snap) {
         canvas.renderPackets(snap.packets());
         packetListView.getItems().setAll(snap.packets());
-        List<SimulationEvent> reversed = snap.recentEvents().reversed();
-        eventLogList.getItems().setAll(reversed);
+        List<SimulationEvent> events = snap.recentEvents();
+        String marker = events.isEmpty() ? "empty" : (events.size() + ":" + events.get(events.size() - 1).id());
+        if (!marker.equals(lastRenderedEventMarker)) {
+            lastRenderedEventMarker = marker;
+            eventLogList.getItems().setAll(events.reversed());
+        }
 
         stateBadge.setText(snap.state().getLabel().toUpperCase() + " • TICK " + snap.currentTick());
         String stateColor = switch (snap.state()) {

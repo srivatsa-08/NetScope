@@ -5,6 +5,7 @@ import com.netscope.api.model.NetworkTopology;
 import com.netscope.api.model.RouteComparison;
 import com.netscope.api.model.RouteResult;
 import com.netscope.api.model.RoutingAlgorithm;
+import com.netscope.api.model.UserPreferences;
 import com.netscope.ui.NetScopeContext;
 import com.netscope.ui.components.TopologyCanvasPane;
 import com.netscope.ui.theme.NetScopeTheme;
@@ -14,6 +15,7 @@ import javafx.geometry.Pos;
 import javafx.scene.control.Button;
 import javafx.scene.control.ComboBox;
 import javafx.scene.control.Label;
+import javafx.scene.control.ScrollPane;
 import javafx.scene.control.SplitPane;
 import javafx.scene.layout.BorderPane;
 import javafx.scene.layout.FlowPane;
@@ -27,6 +29,7 @@ import javafx.scene.text.FontWeight;
 import javafx.util.StringConverter;
 
 import java.util.List;
+import java.util.function.Consumer;
 import java.util.stream.Collectors;
 
 /**
@@ -46,6 +49,10 @@ public class RoutingAnalysisView extends BorderPane {
     private final VBox bfsCard = new VBox(8);
     private final VBox dijkstraCard = new VBox(8);
     private final VBox comparisonBanner = new VBox(6);
+    private final Button analyzeBtn = new Button("Analyze & Compare Routes");
+
+    private final Consumer<NetworkTopology> topologyListener;
+    private final Consumer<UserPreferences> prefListener;
 
     public RoutingAnalysisView(NetScopeContext context) {
         this.context = context;
@@ -61,7 +68,19 @@ public class RoutingAnalysisView extends BorderPane {
         refreshTopology(context.network().getTopology());
         Platform.runLater(canvas::fitToScreen);
 
-        context.network().addTopologyListener(t -> Platform.runLater(() -> refreshTopology(t)));
+        this.topologyListener = t -> Platform.runLater(() -> refreshTopology(t));
+        this.prefListener = prefs -> Platform.runLater(() -> {
+            NetScopeTheme.stylePrimaryButton(analyzeBtn, NetScopeTheme.accentHex(prefs.accentTheme()));
+            analyze();
+        });
+        context.network().addTopologyListener(topologyListener);
+        context.preferences().addListener(prefListener);
+    }
+
+    public void dispose() {
+        context.network().removeTopologyListener(topologyListener);
+        context.preferences().removeListener(prefListener);
+        canvas.dispose();
     }
 
     public TopologyCanvasPane getCanvas() {
@@ -96,7 +115,6 @@ public class RoutingAnalysisView extends BorderPane {
         highlightAlgCombo.setPrefWidth(200);
         NetScopeTheme.styleComboBox(highlightAlgCombo);
 
-        Button analyzeBtn = new Button("Analyze & Compare Routes");
         NetScopeTheme.stylePrimaryButton(analyzeBtn, accent);
         analyzeBtn.setOnAction(e -> analyze());
 
@@ -122,8 +140,7 @@ public class RoutingAnalysisView extends BorderPane {
 
     private SplitPane buildSplit() {
         VBox analysisPanel = new VBox(12);
-        analysisPanel.setMinWidth(300);
-        analysisPanel.setPrefWidth(385);
+        analysisPanel.setPadding(new Insets(0, 4, 4, 4));
 
         comparisonBanner.setPadding(new Insets(14));
         comparisonBanner.setStyle(NetScopeTheme.cardStyle());
@@ -136,10 +153,16 @@ public class RoutingAnalysisView extends BorderPane {
 
         analysisPanel.getChildren().addAll(comparisonBanner, bfsCard, dijkstraCard);
 
-        SplitPane split = new SplitPane(canvas, analysisPanel);
+        ScrollPane analysisScroll = new ScrollPane(analysisPanel);
+        NetScopeTheme.styleDarkScrollPane(analysisScroll);
+        analysisScroll.setFitToWidth(true);
+        analysisScroll.setMinWidth(300);
+        analysisScroll.setPrefWidth(385);
+
+        SplitPane split = new SplitPane(canvas, analysisScroll);
         split.setStyle("-fx-background-color: transparent; -fx-padding: 0;");
         split.setDividerPositions(0.64);
-        SplitPane.setResizableWithParent(analysisPanel, false);
+        SplitPane.setResizableWithParent(analysisScroll, false);
         return split;
     }
 

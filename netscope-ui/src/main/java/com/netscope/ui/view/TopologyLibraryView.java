@@ -7,9 +7,11 @@ import com.netscope.api.model.NetworkSnapshot;
 import com.netscope.api.model.NetworkTopology;
 import com.netscope.api.model.SaveSlotInfo;
 import com.netscope.api.model.TopologyTemplate;
+import com.netscope.api.model.UserPreferences;
 import com.netscope.ui.NavigationSection;
 import com.netscope.ui.NetScopeContext;
 import com.netscope.ui.theme.NetScopeTheme;
+import javafx.application.Platform;
 import javafx.geometry.Insets;
 import javafx.geometry.Pos;
 import javafx.scene.Scene;
@@ -32,7 +34,9 @@ import javafx.stage.Modality;
 import javafx.stage.Stage;
 
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
+import java.util.function.Consumer;
 
 /**
  * Gallery of classic and enterprise starter topologies plus saved workspace snapshots and JSON import/export.
@@ -44,6 +48,7 @@ public class TopologyLibraryView extends ScrollPane {
     private final FlowPane templateCards = new FlowPane(16, 16);
     private final VBox savedSlotsBox = new VBox(8);
     private final TextField saveNameField = new TextField();
+    private final Consumer<UserPreferences> prefListener;
 
     public TopologyLibraryView(NetScopeContext context) {
         this.context = context;
@@ -55,6 +60,12 @@ public class TopologyLibraryView extends ScrollPane {
         setContent(root);
 
         buildLayout();
+        this.prefListener = p -> Platform.runLater(this::buildLayout);
+        context.preferences().addListener(prefListener);
+    }
+
+    public void dispose() {
+        context.preferences().removeListener(prefListener);
     }
 
     private void buildLayout() {
@@ -110,10 +121,14 @@ public class TopologyLibraryView extends ScrollPane {
         NetScopeTheme.stylePrimaryButton(loadBtn, accent);
         loadBtn.setMaxWidth(Double.MAX_VALUE);
         loadBtn.setOnAction(e -> {
-            context.simulation().reset();
-            context.network().loadTopology(template.topology());
-            context.showToast("Loaded template: " + template.name(), NetScopeContext.ToastType.SUCCESS);
-            context.navigateTo(NavigationSection.WORKSPACE);
+            try {
+                context.simulation().reset();
+                context.network().loadTopology(template.topology());
+                context.showToast("Loaded template: " + template.name(), NetScopeContext.ToastType.SUCCESS);
+                context.navigateTo(NavigationSection.WORKSPACE);
+            } catch (Exception ex) {
+                context.showToast("Failed to load template: " + ex.getMessage(), NetScopeContext.ToastType.ERROR);
+            }
         });
 
         card.getChildren().addAll(previewWrap, topRow, summary, meta, loadBtn);
@@ -167,9 +182,27 @@ public class TopologyLibraryView extends ScrollPane {
         return card;
     }
 
-    private void refreshSavedSlots() {
+    public void refreshSavedSlots() {
         savedSlotsBox.getChildren().clear();
-        for (SaveSlotInfo slot : context.storage().listSavedTopologies()) {
+        List<SaveSlotInfo> slots;
+        try {
+            slots = context.storage().listSavedTopologies();
+        } catch (Exception ex) {
+            Label err = new Label("Unable to load saved snapshots: " + ex.getMessage());
+            err.setFont(Font.font(NetScopeTheme.FONT_FAMILY, 12));
+            err.setTextFill(Color.web("#FCA5A5"));
+            savedSlotsBox.getChildren().add(err);
+            return;
+        }
+        if (slots.isEmpty()) {
+            Label empty = new Label("No saved snapshots yet. Enter a name above to save your current workspace.");
+            empty.setFont(Font.font(NetScopeTheme.FONT_FAMILY, 12));
+            empty.setTextFill(Color.web(NetScopeTheme.TEXT_MUTED));
+            empty.setPadding(new Insets(8, 4, 4, 4));
+            savedSlotsBox.getChildren().add(empty);
+            return;
+        }
+        for (SaveSlotInfo slot : slots) {
             HBox row = new HBox(10);
             row.setAlignment(Pos.CENTER_LEFT);
             row.setPadding(new Insets(10, 12, 10, 12));
@@ -190,19 +223,27 @@ public class TopologyLibraryView extends ScrollPane {
             Button loadBtn = new Button("Load");
             NetScopeTheme.styleSecondaryButton(loadBtn);
             loadBtn.setOnAction(e -> {
-                NetworkSnapshot snap = context.storage().loadTopology(slot.id());
-                context.simulation().reset();
-                context.network().loadTopology(snap.topology());
-                context.showToast("Loaded snapshot: " + slot.name(), NetScopeContext.ToastType.SUCCESS);
-                context.navigateTo(NavigationSection.WORKSPACE);
+                try {
+                    NetworkSnapshot snap = context.storage().loadTopology(slot.id());
+                    context.simulation().reset();
+                    context.network().loadTopology(snap.topology());
+                    context.showToast("Loaded snapshot: " + slot.name(), NetScopeContext.ToastType.SUCCESS);
+                    context.navigateTo(NavigationSection.WORKSPACE);
+                } catch (Exception ex) {
+                    context.showToast("Failed to load snapshot: " + ex.getMessage(), NetScopeContext.ToastType.ERROR);
+                }
             });
 
             Button delBtn = new Button("Delete");
             NetScopeTheme.styleDangerButton(delBtn);
             delBtn.setOnAction(e -> {
-                context.storage().deleteSavedTopology(slot.id());
-                refreshSavedSlots();
-                context.showToast("Deleted snapshot: " + slot.name(), NetScopeContext.ToastType.INFO);
+                try {
+                    context.storage().deleteSavedTopology(slot.id());
+                    refreshSavedSlots();
+                    context.showToast("Deleted snapshot: " + slot.name(), NetScopeContext.ToastType.INFO);
+                } catch (Exception ex) {
+                    context.showToast("Delete failed: " + ex.getMessage(), NetScopeContext.ToastType.ERROR);
+                }
             });
 
             row.getChildren().addAll(info, sp, loadBtn, delBtn);
@@ -211,6 +252,16 @@ public class TopologyLibraryView extends ScrollPane {
     }
 
     private void openJsonDialog(boolean exportMode) {
+        String exportedJson = null;
+        if (exportMode) {
+            try {
+                exportedJson = context.storage().exportTopologyJson(context.network().getTopology());
+            } catch (Exception ex) {
+                context.showToast("Export failed: " + ex.getMessage(), NetScopeContext.ToastType.ERROR);
+                return;
+            }
+        }
+
         Stage dialog = new Stage();
         dialog.initModality(Modality.APPLICATION_MODAL);
         dialog.setTitle(exportMode ? "Export Topology JSON" : "Import Topology JSON");
@@ -223,7 +274,7 @@ public class TopologyLibraryView extends ScrollPane {
         area.setPrefSize(560, 340);
         NetScopeTheme.styleTextArea(area);
         if (exportMode) {
-            area.setText(context.storage().exportTopologyJson(context.network().getTopology()));
+            area.setText(exportedJson);
             area.setEditable(false);
         } else {
             area.setPromptText("Paste NetScope JSON topology payload here...");

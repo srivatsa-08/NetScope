@@ -4,6 +4,7 @@ import com.netscope.api.model.RoutingAlgorithm;
 import com.netscope.api.model.UserPreferences;
 import com.netscope.ui.NetScopeContext;
 import com.netscope.ui.theme.NetScopeTheme;
+import javafx.application.Platform;
 import javafx.geometry.Insets;
 import javafx.geometry.Pos;
 import javafx.scene.control.Button;
@@ -20,6 +21,8 @@ import javafx.scene.layout.VBox;
 import javafx.scene.paint.Color;
 import javafx.scene.text.Font;
 import javafx.scene.text.FontWeight;
+
+import java.util.function.Consumer;
 
 /**
  * Studio preferences view for animation speed, accent theme, canvas grid, and simulation defaults.
@@ -41,6 +44,8 @@ public class SettingsView extends ScrollPane {
     private CheckBox packetGlowCheck;
     private CheckBox autoFitCheck;
     private TextField defaultPacketSizeField;
+    private Button applyBtn;
+    private final Consumer<UserPreferences> prefListener;
 
     public SettingsView(NetScopeContext context) {
         this.context = context;
@@ -54,6 +59,25 @@ public class SettingsView extends ScrollPane {
 
         buildLayout();
         loadFromPreferences(context.preferences().get());
+        this.prefListener = prefs -> Platform.runLater(() -> updateAccentStyles(prefs.accentTheme()));
+        context.preferences().addListener(prefListener);
+    }
+
+    public void dispose() {
+        context.preferences().removeListener(prefListener);
+    }
+
+    private void updateAccentStyles(String themeName) {
+        String accent = NetScopeTheme.accentHex(themeName);
+        if (gridSizeLabel != null) {
+            gridSizeLabel.setTextFill(Color.web(accent));
+        }
+        if (animSpeedLabel != null) {
+            animSpeedLabel.setTextFill(Color.web(accent));
+        }
+        if (applyBtn != null) {
+            NetScopeTheme.stylePrimaryButton(applyBtn, accent);
+        }
     }
 
     private void buildLayout() {
@@ -125,7 +149,7 @@ public class SettingsView extends ScrollPane {
         );
 
         // Actions
-        Button applyBtn = new Button("Apply Preferences");
+        applyBtn = new Button("Apply Preferences");
         NetScopeTheme.stylePrimaryButton(applyBtn, accent);
         applyBtn.setOnAction(e -> applyPreferences());
 

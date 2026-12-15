@@ -7,6 +7,7 @@ import com.netscope.ui.theme.PreferencesStore;
 import org.junit.jupiter.api.Test;
 
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Consumer;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -34,5 +35,36 @@ class PreferencesStoreTest {
         assertTrue(store.get().gridVisible());
         assertEquals("Cyan Pulse", store.get().accentTheme());
         assertEquals(RoutingAlgorithm.DIJKSTRA, store.get().defaultAlgorithm());
+    }
+
+    @Test
+    void removeListenerStopsNotificationsAndRejectsNull() {
+        PreferencesStore store = new PreferencesStore();
+        AtomicInteger count = new AtomicInteger();
+        Consumer<UserPreferences> listener = p -> count.incrementAndGet();
+
+        assertThrows(NullPointerException.class, () -> store.addListener(null));
+        assertThrows(NullPointerException.class, () -> store.update(null));
+
+        store.addListener(listener);
+        store.update(UserPreferences.defaults());
+        assertEquals(1, count.get());
+
+        store.removeListener(listener);
+        store.update(UserPreferences.defaults());
+        assertEquals(1, count.get());
+    }
+
+    @Test
+    void accentThemesResolveToDistinctHexColors() {
+        String cyan = NetScopeTheme.accentHex("Cyan Pulse");
+        String cobalt = NetScopeTheme.accentHex("Cobalt Electric");
+        String emerald = NetScopeTheme.accentHex("Emerald Matrix");
+        String amber = NetScopeTheme.accentHex("Amber Telemetry");
+
+        assertNotEquals(cyan, cobalt);
+        assertNotEquals(cyan, emerald);
+        assertNotEquals(cyan, amber);
+        assertTrue(cyan.startsWith("#") && cobalt.startsWith("#"));
     }
 }

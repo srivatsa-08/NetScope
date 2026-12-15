@@ -6,6 +6,8 @@ import com.netscope.api.model.DeviceType;
 import com.netscope.api.model.SimulationEvent;
 import com.netscope.api.model.SimulationSnapshot;
 import com.netscope.api.model.TimelineMetric;
+import com.netscope.api.model.UserPreferences;
+import com.netscope.api.service.SimulationService;
 import com.netscope.ui.NavigationSection;
 import com.netscope.ui.NetScopeContext;
 import com.netscope.ui.theme.NetScopeTheme;
@@ -21,6 +23,7 @@ import javafx.scene.chart.XYChart;
 import javafx.scene.control.Button;
 import javafx.scene.control.Label;
 import javafx.scene.control.ScrollPane;
+import javafx.scene.layout.FlowPane;
 import javafx.scene.layout.HBox;
 import javafx.scene.layout.Priority;
 import javafx.scene.layout.Region;
@@ -31,6 +34,7 @@ import javafx.scene.text.FontWeight;
 
 import java.util.List;
 import java.util.Map;
+import java.util.function.Consumer;
 
 /**
  * Network Analytics Dashboard featuring live KPIs, JavaFX charts, activity timeline,
@@ -54,6 +58,10 @@ public class AnalyticsDashboardView extends ScrollPane {
     private final BarChart<String, Number> trafficBarChart;
     private final VBox timelineFeed = new VBox(8);
 
+    private final Consumer<com.netscope.api.model.NetworkTopology> topologyListener;
+    private final SimulationService.SimulationListener simulationListener;
+    private final Consumer<UserPreferences> prefListener;
+
     public AnalyticsDashboardView(NetScopeContext context) {
         this.context = context;
         NetScopeTheme.styleDarkScrollPane(this);
@@ -69,9 +77,21 @@ public class AnalyticsDashboardView extends ScrollPane {
         buildLayout();
         refresh();
 
-        context.network().addTopologyListener(t -> Platform.runLater(this::refresh));
-        context.simulation().addListener(s -> Platform.runLater(this::refresh));
-        context.preferences().addListener(p -> Platform.runLater(this::refresh));
+        this.topologyListener = t -> Platform.runLater(this::refresh);
+        this.simulationListener = s -> Platform.runLater(this::refresh);
+        this.prefListener = p -> Platform.runLater(() -> {
+            buildLayout();
+            refresh();
+        });
+        context.network().addTopologyListener(topologyListener);
+        context.simulation().addListener(simulationListener);
+        context.preferences().addListener(prefListener);
+    }
+
+    public void dispose() {
+        context.network().removeTopologyListener(topologyListener);
+        context.simulation().removeListener(simulationListener);
+        context.preferences().removeListener(prefListener);
     }
 
     private void buildLayout() {
@@ -103,7 +123,7 @@ public class AnalyticsDashboardView extends ScrollPane {
         banner.getChildren().addAll(bannerText, goSimBtn, refreshBtn);
 
         // KPI Cards
-        HBox kpis = new HBox(12);
+        FlowPane kpis = new FlowPane(12, 12);
         kpis.getChildren().addAll(
                 kpiCard("Total Devices", devKpi, "#22D3EE"),
                 kpiCard("Active Connections", connKpi, NetScopeTheme.INFO),
@@ -138,8 +158,9 @@ public class AnalyticsDashboardView extends ScrollPane {
     private VBox kpiCard(String title, Label valueLbl, String colorHex) {
         VBox card = new VBox(4);
         card.setPadding(new Insets(14));
+        card.setPrefWidth(195);
+        card.setMinWidth(175);
         card.setStyle(NetScopeTheme.cardStyle());
-        HBox.setHgrow(card, Priority.ALWAYS);
         valueLbl.setFont(Font.font(NetScopeTheme.FONT_MONO, FontWeight.BOLD, 21));
         valueLbl.setTextFill(Color.web(colorHex));
         card.getChildren().addAll(NetScopeTheme.fieldLabel(title), valueLbl);
@@ -175,26 +196,32 @@ public class AnalyticsDashboardView extends ScrollPane {
     }
 
     public void refresh() {
-        SimulationSnapshot snap = context.simulation().getSnapshot();
-        AnalyticsReport report = context.analytics().generateReport(context.network().getTopology(), snap);
+        try {
+            SimulationSnapshot snap = context.simulation().getSnapshot();
+            AnalyticsReport report = context.analytics().generateReport(context.network().getTopology(), snap);
 
-        String provColor = switch (report.provenance()) {
-            case LIVE_SIMULATION -> NetScopeTheme.SUCCESS;
-            case HYBRID -> NetScopeTheme.INFO;
-            case MOCK_DATA -> NetScopeTheme.WARNING;
-        };
-        provenanceBadge.setText(report.provenance().getLabel().toUpperCase());
-        provenanceBadge.setStyle(NetScopeTheme.badge(provenanceBadge.getText(), provColor).getStyle());
-        provenanceDesc.setText(report.sourceDescription());
+            String provColor = switch (report.provenance()) {
+                case LIVE_SIMULATION -> NetScopeTheme.SUCCESS;
+                case HYBRID -> NetScopeTheme.INFO;
+                case MOCK_DATA -> NetScopeTheme.WARNING;
+            };
+            provenanceBadge.setText(report.provenance().getLabel().toUpperCase());
+            provenanceBadge.setStyle(NetScopeTheme.badge(provenanceBadge.getText(), provColor).getStyle());
+            provenanceDesc.setText(report.sourceDescription());
 
-        devKpi.setText(report.onlineDevices() + " / " + report.totalDevices());
-        connKpi.setText(report.activeConnections() + " / " + report.totalConnections());
-        deliveryKpi.setText(report.totalPackets() == 0 ? "—" : String.format("%.1f%%", report.packetDeliveryRatePercent()));
-        latencyKpi.setText(String.format("%.1f ms", report.averageLatencyMs()));
-        lossKpi.setText(report.totalPackets() == 0 ? "—" : String.format("%.1f%%", report.packetLossPercent()));
+            devKpi.setText(report.onlineDevices() + " / " + report.totalDevices());
+            connKpi.setText(report.activeConnections() + " / " + report.totalConnections());
+            deliveryKpi.setText(report.totalPackets() == 0 ? "—" : String.format("%.1f%%", report.packetDeliveryRatePercent()));
+            latencyKpi.setText(String.format("%.1f ms", report.averageLatencyMs()));
+            lossKpi.setText(report.totalPackets() == 0 ? "—" : String.format("%.1f%%", report.packetLossPercent()));
 
-        updateCharts(report);
-        updateTimelineFeed(report, snap);
+            updateCharts(report);
+            updateTimelineFeed(report, snap);
+        } catch (Exception ex) {
+            provenanceBadge.setText("UNAVAILABLE");
+            provenanceBadge.setStyle(NetScopeTheme.badge("UNAVAILABLE", NetScopeTheme.DANGER).getStyle());
+            provenanceDesc.setText("Analytics refresh error: " + ex.getMessage());
+        }
     }
 
     private void updateCharts(AnalyticsReport report) {
@@ -241,6 +268,12 @@ public class AnalyticsDashboardView extends ScrollPane {
         }
         for (Node lbl : chart.lookupAll(".chart-legend-item")) {
             lbl.setStyle("-fx-text-fill: #CBD5E1;");
+        }
+        for (Node axis : chart.lookupAll(".axis")) {
+            axis.setStyle("-fx-tick-label-fill: #94A3B8;");
+        }
+        for (Node lbl : chart.lookupAll(".axis-label")) {
+            lbl.setStyle("-fx-text-fill: #94A3B8;");
         }
         for (Node line : chart.lookupAll(".chart-horizontal-grid-lines")) {
             line.setStyle("-fx-stroke: #1D2E4D;");

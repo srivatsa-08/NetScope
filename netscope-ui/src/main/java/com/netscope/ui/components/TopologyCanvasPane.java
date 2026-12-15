@@ -11,8 +11,10 @@ import com.netscope.api.model.RouteResult;
 import com.netscope.api.model.UserPreferences;
 import com.netscope.ui.theme.NetScopeTheme;
 import com.netscope.ui.theme.PreferencesStore;
+import javafx.application.Platform;
 import javafx.geometry.Bounds;
 import javafx.geometry.Insets;
+import javafx.geometry.Point2D;
 import javafx.geometry.Pos;
 import javafx.scene.Cursor;
 import javafx.scene.Group;
@@ -22,6 +24,7 @@ import javafx.scene.canvas.GraphicsContext;
 import javafx.scene.control.Button;
 import javafx.scene.control.Label;
 import javafx.scene.input.Dragboard;
+import javafx.scene.input.MouseButton;
 import javafx.scene.input.TransferMode;
 import javafx.scene.layout.HBox;
 import javafx.scene.layout.Pane;
@@ -30,6 +33,7 @@ import javafx.scene.layout.VBox;
 import javafx.scene.paint.Color;
 import javafx.scene.shape.Circle;
 import javafx.scene.shape.Line;
+import javafx.scene.shape.Polygon;
 import javafx.scene.shape.Rectangle;
 import javafx.scene.text.Font;
 import javafx.scene.text.FontWeight;
@@ -104,6 +108,7 @@ public class TopologyCanvasPane extends StackPane {
     private Runnable onEmptyLoadSampleRequested;
     private Runnable onEmptyAddNodeRequested;
     private Consumer<String> onStatusMessage;
+    private final Consumer<UserPreferences> prefListener;
 
     @FunctionalInterface
     public interface TriConsumer<A, B, C> {
@@ -142,10 +147,21 @@ public class TopologyCanvasPane extends StackPane {
 
         widthProperty().addListener((obs, o, n) -> drawGrid());
         heightProperty().addListener((obs, o, n) -> drawGrid());
-        preferencesStore.addListener(prefs -> {
+        this.prefListener = prefs -> Platform.runLater(() -> {
             drawGrid();
             rebuildScene();
         });
+        preferencesStore.addListener(this.prefListener);
+    }
+
+    public void dispose() {
+        preferencesStore.removeListener(prefListener);
+    }
+
+    public double[] viewportCenterWorld() {
+        double cx = (getWidth() > 20 ? getWidth() / 2.0 : 480.0);
+        double cy = (getHeight() > 20 ? getHeight() / 2.0 : 300.0);
+        return new double[]{snapCoord((cx - panX) / zoom), snapCoord((cy - panY) / zoom)};
     }
 
     public void setTopology(NetworkTopology topology) {
@@ -364,22 +380,28 @@ public class TopologyCanvasPane extends StackPane {
         });
 
         viewportPane.setOnMousePressed(e -> {
-            if (e.getTarget() == viewportPane || e.getTarget() == gridCanvas) {
-                if (mode == InteractionMode.CONNECT && pendingConnectSourceId != null) {
-                    cancelPendingConnection();
-                    return;
+            boolean backgroundClick = (e.getTarget() == viewportPane || e.getTarget() == gridCanvas);
+            boolean panGesture = mode == InteractionMode.PAN
+                    || e.getButton() == MouseButton.MIDDLE
+                    || e.getButton() == MouseButton.SECONDARY
+                    || (backgroundClick && e.getButton() == MouseButton.PRIMARY);
+
+            if (backgroundClick && mode == InteractionMode.CONNECT && pendingConnectSourceId != null) {
+                cancelPendingConnection();
+                return;
+            }
+            if (backgroundClick && mode != InteractionMode.READ_ONLY && e.getButton() == MouseButton.PRIMARY && mode != InteractionMode.PAN) {
+                selectedDeviceId = null;
+                selectedConnectionId = null;
+                if (onDeviceSelected != null) {
+                    onDeviceSelected.accept(null);
                 }
-                if (mode != InteractionMode.READ_ONLY && e.isPrimaryButtonDown() && mode != InteractionMode.PAN) {
-                    selectedDeviceId = null;
-                    selectedConnectionId = null;
-                    if (onDeviceSelected != null) {
-                        onDeviceSelected.accept(null);
-                    }
-                    if (onConnectionSelected != null) {
-                        onConnectionSelected.accept(null);
-                    }
-                    rebuildScene();
+                if (onConnectionSelected != null) {
+                    onConnectionSelected.accept(null);
                 }
+                rebuildScene();
+            }
+            if (panGesture) {
                 panningCanvas = true;
                 dragStartSceneX = e.getSceneX();
                 dragStartSceneY = e.getSceneY();
@@ -407,10 +429,9 @@ public class TopologyCanvasPane extends StackPane {
 
         viewportPane.setOnMouseMoved(e -> {
             if (mode == InteractionMode.CONNECT && pendingConnectSourceId != null && rubberBandLine != null) {
-                double wx = (e.getX() - panX) / zoom;
-                double wy = (e.getY() - panY) / zoom;
-                rubberBandLine.setEndX(wx);
-                rubberBandLine.setEndY(wy);
+                Point2D worldPt = worldGroup.sceneToLocal(e.getSceneX(), e.getSceneY());
+                rubberBandLine.setEndX(worldPt.getX());
+                rubberBandLine.setEndY(worldPt.getY());
             }
         });
     }
@@ -429,13 +450,18 @@ public class TopologyCanvasPane extends StackPane {
             boolean success = false;
             if (mode != InteractionMode.READ_ONLY && db.hasString() && db.getString().startsWith("NETSCOPE_DEVICE:")) {
                 String typeName = db.getString().substring("NETSCOPE_DEVICE:".length());
-                DeviceType type = DeviceType.valueOf(typeName);
-                double wx = snapCoord((e.getX() - panX) / zoom);
-                double wy = snapCoord((e.getY() - panY) / zoom);
-                if (onDeviceDropped != null) {
-                    onDeviceDropped.accept(type, wx, wy);
+                try {
+                    DeviceType type = DeviceType.valueOf(typeName);
+                    Point2D worldPt = worldGroup.sceneToLocal(e.getSceneX(), e.getSceneY());
+                    double wx = snapCoord(worldPt.getX());
+                    double wy = snapCoord(worldPt.getY());
+                    if (onDeviceDropped != null) {
+                        onDeviceDropped.accept(type, wx, wy);
+                    }
+                    success = true;
+                } catch (IllegalArgumentException ignored) {
+                    success = false;
                 }
-                success = true;
             }
             e.setDropCompleted(success);
             e.consume();
@@ -514,6 +540,9 @@ public class TopologyCanvasPane extends StackPane {
             positionEdgeLabel(edgeLabel, src.x(), src.y(), dst.x(), dst.y());
 
             hitLine.setOnMouseClicked(e -> {
+                if (mode == InteractionMode.PAN || e.getButton() != MouseButton.PRIMARY) {
+                    return;
+                }
                 selectedConnectionId = conn.id();
                 selectedDeviceId = null;
                 if (onConnectionSelected != null) {
@@ -539,12 +568,21 @@ public class TopologyCanvasPane extends StackPane {
             }
         }
 
+        Map<String, Integer> routeHopOrder = new HashMap<>();
+        if (hasRouteHighlight) {
+            List<String> path = highlightedRoute.devicePath();
+            for (int i = 0; i < path.size(); i++) {
+                routeHopOrder.put(path.get(i), i);
+            }
+        }
+
         for (Device device : topology.devices()) {
             Device current = livePositions.getOrDefault(device.id(), device);
             boolean isSelected = current.id().equals(selectedDeviceId);
             boolean isPendingSource = current.id().equals(pendingConnectSourceId);
             boolean isOnRoute = routeDeviceIds.contains(current.id());
-            StackPane card = buildDeviceNode(current, isSelected, isPendingSource, isOnRoute, accent);
+            Integer hopIndex = routeHopOrder.get(current.id());
+            StackPane card = buildDeviceNode(current, isSelected, isPendingSource, isOnRoute, hopIndex, accent);
             nodeViews.put(current.id(), card);
             nodesLayer.getChildren().add(card);
         }
@@ -552,7 +590,7 @@ public class TopologyCanvasPane extends StackPane {
         redrawPackets();
     }
 
-    private StackPane buildDeviceNode(Device device, boolean isSelected, boolean isPendingSource, boolean isOnRoute, String accent) {
+    private StackPane buildDeviceNode(Device device, boolean isSelected, boolean isPendingSource, boolean isOnRoute, Integer hopIndex, String accent) {
         StackPane container = new StackPane();
         container.setLayoutX(device.x() - NODE_WIDTH / 2.0);
         container.setLayoutY(device.y() - NODE_HEIGHT / 2.0);
@@ -596,13 +634,24 @@ public class TopologyCanvasPane extends StackPane {
         StackPane.setMargin(statusDot, new Insets(6, 7, 0, 0));
 
         container.getChildren().addAll(box, statusDot);
-        container.setCursor(mode == InteractionMode.READ_ONLY ? Cursor.HAND : (mode == InteractionMode.CONNECT ? Cursor.CROSSHAIR : Cursor.HAND));
+        if (hopIndex != null) {
+            Label hopBadge = new Label(hopIndex == 0 ? "SRC" : "#" + hopIndex);
+            hopBadge.setMouseTransparent(true);
+            hopBadge.setStyle("-fx-background-color: " + accent + "; -fx-text-fill: #04101E;"
+                    + "-fx-background-radius: 99; -fx-padding: 1 5 1 5; -fx-font-size: 9px; -fx-font-weight: bold; -fx-font-family: '"
+                    + NetScopeTheme.FONT_MONO + "';");
+            StackPane.setAlignment(hopBadge, Pos.TOP_LEFT);
+            StackPane.setMargin(hopBadge, new Insets(5, 0, 0, 6));
+            container.getChildren().add(hopBadge);
+        }
+        container.setCursor(mode == InteractionMode.PAN ? Cursor.OPEN_HAND : (mode == InteractionMode.CONNECT ? Cursor.CROSSHAIR : Cursor.HAND));
 
         final double[] dragOffset = new double[2];
+        final double[] initialPos = new double[2];
         final boolean[] moved = new boolean[1];
 
         container.setOnMousePressed(e -> {
-            if (!e.isPrimaryButtonDown()) {
+            if (mode == InteractionMode.PAN || e.getButton() != MouseButton.PRIMARY) {
                 return;
             }
             if (mode == InteractionMode.CONNECT) {
@@ -616,11 +665,12 @@ public class TopologyCanvasPane extends StackPane {
                 onDeviceSelected.accept(device.id());
             }
             if (mode == InteractionMode.SELECT) {
-                double wx = (e.getSceneX() - localToScene(0, 0).getX() - panX) / zoom;
-                double wy = (e.getSceneY() - localToScene(0, 0).getY() - panY) / zoom;
+                Point2D worldPt = worldGroup.sceneToLocal(e.getSceneX(), e.getSceneY());
                 Device curr = livePositions.getOrDefault(device.id(), device);
-                dragOffset[0] = curr.x() - wx;
-                dragOffset[1] = curr.y() - wy;
+                dragOffset[0] = curr.x() - worldPt.getX();
+                dragOffset[1] = curr.y() - worldPt.getY();
+                initialPos[0] = curr.x();
+                initialPos[1] = curr.y();
                 moved[0] = false;
             }
             rebuildScene();
@@ -628,13 +678,12 @@ public class TopologyCanvasPane extends StackPane {
         });
 
         container.setOnMouseDragged(e -> {
-            if (mode != InteractionMode.SELECT || !e.isPrimaryButtonDown()) {
+            if (mode != InteractionMode.SELECT || e.getButton() != MouseButton.PRIMARY) {
                 return;
             }
-            double wx = (e.getSceneX() - localToScene(0, 0).getX() - panX) / zoom + dragOffset[0];
-            double wy = (e.getSceneY() - localToScene(0, 0).getY() - panY) / zoom + dragOffset[1];
-            double snappedX = snapCoord(wx);
-            double snappedY = snapCoord(wy);
+            Point2D worldPt = worldGroup.sceneToLocal(e.getSceneX(), e.getSceneY());
+            double snappedX = snapCoord(worldPt.getX() + dragOffset[0]);
+            double snappedY = snapCoord(worldPt.getY() + dragOffset[1]);
             Device curr = livePositions.getOrDefault(device.id(), device).withPosition(snappedX, snappedY);
             livePositions.put(device.id(), curr);
 
@@ -645,18 +694,21 @@ public class TopologyCanvasPane extends StackPane {
             }
             updateAttachedLinks(device.id());
             redrawPackets();
-            moved[0] = true;
+            moved[0] = Math.abs(snappedX - initialPos[0]) > 0.01 || Math.abs(snappedY - initialPos[1]) > 0.01;
             e.consume();
         });
 
         container.setOnMouseReleased(e -> {
-            if (mode == InteractionMode.SELECT && moved[0] && onDeviceMoved != null) {
+            if (mode == InteractionMode.SELECT && e.getButton() == MouseButton.PRIMARY && moved[0] && onDeviceMoved != null) {
+                moved[0] = false;
                 Device curr = livePositions.get(device.id());
                 if (curr != null) {
                     onDeviceMoved.accept(device.id(), new double[]{curr.x(), curr.y()});
                 }
             }
-            e.consume();
+            if (mode != InteractionMode.PAN && e.getButton() == MouseButton.PRIMARY) {
+                e.consume();
+            }
         });
 
         return container;
@@ -763,6 +815,38 @@ public class TopologyCanvasPane extends StackPane {
                 core.setEffect(NetScopeTheme.accentGlow(toHex(color), 10));
             }
 
+            packetsLayer.getChildren().addAll(halo, core);
+            if (p.status() == PacketStatus.IN_TRANSIT && next != null && !curr.id().equals(next.id())) {
+                double dx = next.x() - curr.x();
+                double dy = next.y() - curr.y();
+                double len = Math.hypot(dx, dy);
+                if (len > 1.0) {
+                    double ux = dx / len;
+                    double uy = dy / len;
+                    double tipX = px + ux * 11.0;
+                    double tipY = py + uy * 11.0;
+                    double baseX = px + ux * 4.5;
+                    double baseY = py + uy * 4.5;
+                    double perpX = -uy * 4.0;
+                    double perpY = ux * 4.0;
+                    Polygon arrow = new Polygon(
+                            tipX, tipY,
+                            baseX + perpX, baseY + perpY,
+                            baseX - perpX, baseY - perpY
+                    );
+                    arrow.setFill(color);
+                    packetsLayer.getChildren().add(arrow);
+                }
+            } else if (p.status() == PacketStatus.DROPPED) {
+                Line x1 = new Line(px - 4, py - 4, px + 4, py + 4);
+                Line x2 = new Line(px - 4, py + 4, px + 4, py - 4);
+                x1.setStroke(Color.web("#FFFFFF"));
+                x2.setStroke(Color.web("#FFFFFF"));
+                x1.setStrokeWidth(1.6);
+                x2.setStrokeWidth(1.6);
+                packetsLayer.getChildren().addAll(x1, x2);
+            }
+
             Label tag = new Label(p.id());
             tag.setLayoutX(px + 9);
             tag.setLayoutY(py - 16);
@@ -771,7 +855,7 @@ public class TopologyCanvasPane extends StackPane {
                     + "-fx-padding: 1 5 1 5; -fx-font-size: 9.5px; -fx-font-weight: bold; -fx-font-family: '"
                     + NetScopeTheme.FONT_MONO + "';");
 
-            packetsLayer.getChildren().addAll(halo, core, tag);
+            packetsLayer.getChildren().add(tag);
         }
     }
 
